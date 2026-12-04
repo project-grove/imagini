@@ -188,7 +188,8 @@ namespace Imagini
 		private int _slowFrameCount = 0;
 		private const int c_MaxSlowFrameCount = 5;
 		private long _previousTicks = 0;
-		private long _accumulatedTicks = 0;
+		private long _updateAccumulator = 0;
+		private long _drawAccumulator = 0;
 		private long _lastDrawTicks = 0;
 		private bool _useFrameLimit = true;
 
@@ -211,7 +212,7 @@ namespace Imagini
 		{
 			get
 			{
-				return (float)_accumulatedTicks / (float)_targetUpdateTime.Ticks;
+				return (float)_updateAccumulator / (float)_targetUpdateTime.Ticks;
 			}
 		}
 
@@ -353,7 +354,8 @@ namespace Imagini
 		{
 			ElapsedAppTime = TimeSpan.Zero;
 			_previousTicks = 0;
-			_accumulatedTicks = 0;
+			_updateAccumulator = 0;
+			_drawAccumulator = 0;
 			_appStopwatch.Reset();
 		}
 		/// <summary>
@@ -383,36 +385,42 @@ namespace Imagini
 
 			var currentTicks = _appStopwatch.Elapsed.Ticks;
 			_appStopwatch.Start();
-			_accumulatedTicks += (currentTicks - _previousTicks);
+			_updateAccumulator += (currentTicks - _previousTicks);
+			_drawAccumulator += (currentTicks - _previousTicks);
 			_previousTicks = currentTicks;
+
+			var updateLeft = IsFixedTimeStep ? TimeSpan.FromTicks(targetUpdate.Ticks - _updateAccumulator).TotalMilliseconds : 0;
+			var drawLeft = _useFrameLimit ? TimeSpan.FromTicks(targetDraw.Ticks - _drawAccumulator).TotalMilliseconds : 0;
+			var timeUntilNextTick = Math.Min(updateLeft, drawLeft);
 			// If the frame took less time than specified, sleep for the
 			// remaining time and try again
-			if (IsFixedTimeStep && _useFrameLimit && _accumulatedTicks < targetDraw.Ticks)
+			if ((IsFixedTimeStep || _useFrameLimit) && timeUntilNextTick > 0)
 			{
-				var sleepTime = TimeSpan.FromTicks(targetDraw.Ticks - _accumulatedTicks).TotalMilliseconds;
 				if (!IsOSPlatform(OSPlatform.Windows))
 				{
-					if (sleepTime >= 2.0) Thread.Sleep(1);
+					if (timeUntilNextTick >= 2.0) Thread.Sleep(1);
 				}
 				else
 				{
-					Native.Windows.SleepAtMost(sleepTime);
+					Native.Windows.SleepAtMost(timeUntilNextTick);
 				}
 				goto RetryTick;
 			}
 			// Limit the maximum frameskip time
-			if (_accumulatedTicks > _maxElapsedTime.Ticks)
-				_accumulatedTicks = _maxElapsedTime.Ticks;
+			if (_updateAccumulator > _maxElapsedTime.Ticks)
+				_updateAccumulator = _maxElapsedTime.Ticks;
+			if (_drawAccumulator > _maxElapsedTime.Ticks)
+				_drawAccumulator = _maxElapsedTime.Ticks;
 
 			if (IsFixedTimeStep)
 			{
 				elapsedFrameTime = targetUpdate;
 				var stepCount = 0;
 				// Perform as many fixed timestep updates as we can
-				while (_accumulatedTicks >= targetUpdate.Ticks && !_isExited)
+				while (_updateAccumulator >= targetUpdate.Ticks && !_isExited)
 				{
 					ElapsedAppTime += targetUpdate;
-					_accumulatedTicks -= targetUpdate.Ticks;
+					_updateAccumulator -= targetUpdate.Ticks;
 					++stepCount;
 					DoUpdate(targetUpdate);
 				}
@@ -433,27 +441,25 @@ namespace Imagini
 					_slowFrameCount--;
 
 				// Set the target time for the Draw method
-				elapsedFrameTime = TimeSpan.FromTicks(targetUpdate.Ticks * stepCount + _accumulatedTicks);
+				elapsedFrameTime = TimeSpan.FromTicks(targetUpdate.Ticks * stepCount + _updateAccumulator);
 			}
 			else
 			{
 				// Perform a non-fixed timestep update
-				var accumulated = TimeSpan.FromTicks(_accumulatedTicks);
+				var accumulated = TimeSpan.FromTicks(_updateAccumulator);
 				ElapsedAppTime += accumulated;
 				elapsedFrameTime = accumulated;
 				accumulated = TimeSpan.Zero;
 				DoUpdate(elapsedFrameTime);
 			}
 
+			if (_useFrameLimit && _drawAccumulator < _targetDrawTime.Ticks) goto RetryTick;
 			if (_suppressDraw)
 				_suppressDraw = false;
 			else
 			{
-				var drawTicks = _lastDrawTicks == 0 ?
-					elapsedFrameTime.Ticks :
-					(currentTicks - _lastDrawTicks);
-				_lastDrawTicks = currentTicks;
-				DoDraw(TimeSpan.FromTicks(drawTicks));
+				DoDraw(TimeSpan.FromTicks(_drawAccumulator));
+				if (_useFrameLimit) _drawAccumulator -= _targetDrawTime.Ticks;
 			}
 
 			// The user requests us to exit
