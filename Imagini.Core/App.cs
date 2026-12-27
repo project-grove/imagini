@@ -453,13 +453,13 @@ namespace Imagini
 				DoUpdate(elapsedFrameTime);
 			}
 
-			if (_useFrameLimit && _drawAccumulator < _targetDrawTime.Ticks) goto RetryTick;
+			if (_useFrameLimit && _drawAccumulator < targetDraw.Ticks) goto RetryTick;
 			if (_suppressDraw)
 				_suppressDraw = false;
 			else
 			{
 				DoDraw(TimeSpan.FromTicks(_drawAccumulator));
-				if (_useFrameLimit) _drawAccumulator -= _targetDrawTime.Ticks;
+				if (_useFrameLimit) _drawAccumulator -= targetDraw.Ticks;
 			}
 
 			// The user requests us to exit
